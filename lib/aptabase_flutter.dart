@@ -6,6 +6,8 @@ import "dart:async";
 import "dart:convert";
 import "dart:developer" as developer;
 
+import "package:aptabase_flutter/error_dispatcher.dart";
+import "package:aptabase_flutter/error_report.dart";
 import "package:aptabase_flutter/storage_manager_shared_prefs.dart";
 import "package:aptabase_flutter/sys_info.dart";
 import "package:flutter/foundation.dart";
@@ -23,11 +25,12 @@ enum _SendResult { disabled, success, discard, tryAgain }
 /// Aptabase Client for Flutter
 ///
 /// Initialize the client with `Aptabase.init(appKey)` and then
-/// use `Aptabase.instance.trackEvent(eventName, props)` to record events.
+/// use `Aptabase.instance.trackEvent(eventName, props)` to record events and
+/// `Aptabase.instance.trackError(error, stackTrace: stackTrace)` to report errors.
 class Aptabase {
   Aptabase._();
 
-  static const _sdkVersion = "aptabase_flutter@0.5.0";
+  static const _sdkVersion = "aptabase_flutter@0.6.0";
   static const _sessionTimeout = Duration(hours: 1);
 
   static const Map<String, String> _hosts = {
@@ -48,6 +51,7 @@ class Aptabase {
   static var _isTimerRunning = false;
   static late final StorageManager _storage;
   static AppLifecycleListener? _listener;
+  static ErrorDispatcher? _errorDispatcher;
 
   static final instance = Aptabase._();
 
@@ -86,6 +90,9 @@ class Aptabase {
 
     _logDebug("API URL is defined: $_apiUrl");
 
+    // Created before the storage, so errors are reported even if that fails
+    _errorDispatcher = ErrorDispatcher(_sendError, _logError);
+
     _storage = storage ?? StorageManagerSharedPrefs();
 
     await _storage.init();
@@ -120,6 +127,8 @@ class Aptabase {
 
   static Future<void> _tick(String reason) async {
     _logDebug("Checking events ($reason)");
+
+    unawaited(_errorDispatcher?.flush());
 
     if (_isTimerRunning) {
       _logDebug("Already running, avoid duplication");
@@ -208,6 +217,83 @@ class Aptabase {
     await _storage.addEvent(key, body);
   }
 
+  /// Reports an error to the Errors page of the dashboard.
+  ///
+  /// Pass the [stackTrace] given by the `catch` clause; without it, the stack
+  /// of this call is reported. Set [fatal] for errors the app can't recover
+  /// from. This method never throws and there's no need to await it.
+  Future<void> trackError(
+    Object error, {
+    StackTrace? stackTrace,
+    bool fatal = false,
+  }) async {
+    final dispatcher = _errorDispatcher;
+    if (dispatcher == null) {
+      _logInfo("Tracking is disabled!");
+
+      return;
+    }
+
+    try {
+      // Read before the first await, to describe the moment of the error
+      final timestamp = DateTime.now().toUtc();
+      final sessionId = _evalSessionId();
+      final stack = stackTrace ??
+          (error is Error ? error.stackTrace : null) ??
+          StackTrace.current;
+
+      SystemInfo? sysInfo;
+      try {
+        sysInfo = await SystemInfo.get();
+      } catch (e, s) {
+        _logError("Error report without system info: $e", e, s);
+      }
+
+      await dispatcher.add(
+        buildErrorReport(
+          error: error,
+          stackTrace: stack,
+          fatal: fatal,
+          timestamp: timestamp,
+          sessionId: sessionId,
+          sdkVersion: _sdkVersion,
+          isDebug: kDebugMode,
+          sysInfo: sysInfo,
+        ),
+      );
+    } catch (e, s) {
+      _logError("TrackError Exception: $e", e, s);
+    }
+  }
+
+  static Future<int> _sendError(Map<String, dynamic> report) async {
+    final request = await _newRequest(_apiUrl!.resolve("error"));
+    request.write(json.encode(report));
+
+    final response = await request.close();
+    await response.drain<void>();
+
+    return response.statusCode;
+  }
+
+  static Future<HttpClientRequest> _newRequest(Uri url) async {
+    final request = await _http.postUrl(url);
+
+    request.followRedirects = true;
+    request.headers
+      ..set("App-Key", _appKey)
+      ..set(
+        HttpHeaders.contentTypeHeader,
+        "application/json; charset=UTF-8",
+      );
+
+    if (!kIsWeb) {
+      request.headers.set(HttpHeaders.userAgentHeader, _sdkVersion);
+    }
+
+    return request;
+  }
+
   static Future<_SendResult> _send(List<String> events) async {
     try {
       final apiUrl = _apiUrl;
@@ -217,20 +303,7 @@ class Aptabase {
         return _SendResult.disabled;
       }
 
-      final request = await _http.postUrl(apiUrl);
-
-      request.followRedirects = true;
-      request.headers
-        ..set("App-Key", _appKey)
-        ..set(
-          HttpHeaders.contentTypeHeader,
-          "application/json; charset=UTF-8",
-        );
-
-      if (!kIsWeb) {
-        request.headers.set(HttpHeaders.userAgentHeader, _sdkVersion);
-      }
-
+      final request = await _newRequest(apiUrl);
       request.write(events);
       final response = await request.close();
 

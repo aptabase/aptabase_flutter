@@ -77,6 +77,22 @@ Aptabase.instance.trackEvent('level_completed', {
 
 Property values must be strings or numbers (int, double). No booleans, lists, or maps.
 
+## Report Errors (beta)
+
+Reports appear on the `Errors` page of the dashboard:
+
+```dart
+try {
+  await doSomething();
+} catch (error, stackTrace) {
+  Aptabase.instance.trackError(error, stackTrace: stackTrace); // severity "error", kind "handled"
+  // add fatal: true for errors the app can't recover from → severity "fatal", kind "crash"
+}
+```
+
+- Never throws and doesn't need to be awaited. Call `Aptabase.init` first.
+- Uncaught errors are not captured automatically; call `trackError` from `FlutterError.onError` and `PlatformDispatcher.instance.onError` (on the web, `runZonedGuarded` instead of the latter).
+
 ## Configuration
 
 Pass `InitOptions` as the second argument to `Aptabase.init`:
