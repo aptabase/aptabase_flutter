@@ -1,3 +1,8 @@
+## 0.6.0
+
+* Add `Aptabase.instance.trackError(error, stackTrace: ..., fatal: ...)` to report errors to the `Errors` page of the dashboard
+* Error reports are sent right away, and retried from memory on network errors, 408, 429 and 5xx. A 403 (monthly error quota exhausted) is not retried
+
 ## 0.5.0
 
 * Update `device_info_plus` (11.1.1 up to 13.x) and `package_info_plus` (8.3.1 up to 10.x) with iOS/macOS Swift Package Manager support
